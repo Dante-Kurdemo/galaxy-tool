@@ -1,0 +1,15 @@
+[Unit]
+Description=Publish read-only guest inventory to container %i
+After=pve-cluster.service
+
+[Service]
+Type=oneshot
+# Runs on the PVE host as root so pct exec can reach the display container.
+# Keep /opt/galaxy-inventory owned by root and not writable by other accounts.
+WorkingDirectory=/opt/galaxy-inventory/current
+# If the display runs as a different account inside the container, pass the
+# display group explicitly so the receiver writes 0750 directory / 0640 file.
+# ExecStart=/usr/bin/python3 -B -m galaxy.bridge --sink-ct %i --group GROUP --once
+ExecStart=/usr/bin/python3 -B -m galaxy.bridge --sink-ct %i --once
+UMask=0077
+TimeoutStartSec=25

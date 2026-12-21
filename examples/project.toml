@@ -1,0 +1,21 @@
+# Optional site profile.
+# With no profile Galaxy Tool uses local Linux counters, and discovers local
+# Proxmox only when /etc/pve and pvesh are present on the machine.
+# title = "Lab"  # optional header label; GALAXY_TITLE takes precedence
+session = "galaxy"
+
+[proxmox]
+mode = "auto"
+
+# Optional health probes. Add one [[service]] table per endpoint.
+# [[service]]
+# name = "renderer"
+# vmid = 101
+# url = "http://127.0.0.1:8000/health"
+# check = "json"   # {"ok":true} or {"status":"ok"}; "http" checks HTTP 2xx only
+
+# Optional loopback panel adapter. Keep secret values in the environment.
+# [panel]
+# enabled = true
+# session_env = "GALAXY_PANEL_SESSION"
+# allow_panel_inventory = false

@@ -1,0 +1,13 @@
+# Proxmox profile over an existing, verified SSH login.
+# Batch mode and strict host-key checking are always enforced.
+session = "galaxy"
+
+[proxmox]
+mode = "ssh"
+peer = "pve.example"
+
+[[service]]
+name = "queue"
+vmid = 102
+url = "http://queue.example/health"
+check = "json"

@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh guest inventory for container %i
+
+[Timer]
+OnActiveSec=1s
+OnUnitInactiveSec=15s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

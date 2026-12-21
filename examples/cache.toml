@@ -1,0 +1,7 @@
+# Display profile for snapshots delivered by the optional bridge.
+# Cache mode must be explicit; auto does not detect an existing cache file.
+session = "galaxy"
+
+[proxmox]
+mode = "cache"
+cache = "/run/galaxy-tool/cluster.json"

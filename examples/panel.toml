@@ -1,0 +1,20 @@
+# Optional loopback panel adapter. Export the session cookie value in the
+# process environment (never in this file), for example:
+#   GALAXY_PANEL_SESSION='...' ./galaxy-tool --direct
+session = "galaxy"
+
+[panel]
+enabled = true
+base_url = "http://127.0.0.1:8090"
+session_env = "GALAXY_PANEL_SESSION"
+cookie_name = "session"
+subject_field = "service"
+subject_param = "service"
+public_health_path = "healthz"
+models_route = "models"
+# Optional explicit substitution of authorized panel inventory in cache mode:
+allow_panel_inventory = false
+
+[[service]]
+name = "renderer"
+url = "http://127.0.0.1:8000/health"

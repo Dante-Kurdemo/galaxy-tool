@@ -1,0 +1,17 @@
+# Proxmox API profile. Export the token in the process environment before
+# launching Galaxy Tool, for example:
+#   GALAXY_PVE_TOKEN='USER@REALM!TOKENID=SECRET' ./galaxy-tool --direct
+# The token is never read from this file.
+session = "galaxy"
+
+[proxmox]
+mode = "api"
+url = "https://proxmox.example:8006"
+# ca = "/etc/galaxy-tool/pve-ca.pem"
+token_env = "GALAXY_PVE_TOKEN"
+
+[[service]]
+name = "renderer"
+vmid = 101
+url = "https://renderer.example/health"
+check = "json"
