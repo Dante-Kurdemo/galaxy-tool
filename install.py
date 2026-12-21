@@ -9,7 +9,11 @@ import re
 import shutil
 import tempfile
 
+from galaxy.screen import clean_text
+
 REQUIRED = ("galaxy-tool", "README.md", "install.py", "LICENSE")
+REQUIRED_MODULES = ("__init__.py", "api.py", "app.py", "atlas.py", "bridge.py", "collect.py",
+                    "common.py", "config.py", "dashboard.py", "linux.py", "proxmox.py", "screen.py")
 EXAMPLE_SUFFIXES = (".toml", ".service", ".timer", ".conf")
 
 
@@ -18,14 +22,15 @@ def runtime_files(source):
     for directory in (source, source / "galaxy", source / "examples"):
         if directory.is_symlink() or not directory.is_dir():
             raise ValueError(f"missing or invalid directory: {directory}")
+    package_files = sorted((source / "galaxy").glob("*.py"))
+    if any(not (source / "galaxy" / name).is_file() for name in REQUIRED_MODULES):
+        raise ValueError("incomplete Galaxy package")
     files = [source / name for name in REQUIRED]
-    files += sorted((source / "galaxy").glob("*.py"))
+    files += package_files
     files += sorted(p for p in (source / "examples").iterdir() if p.suffix in EXAMPLE_SUFFIXES and not p.is_dir())
     for path in files:
         if path.is_symlink() or not path.is_file():
             raise ValueError(f"missing or invalid release file: {path}")
-    if not (source / "galaxy" / "__init__.py").is_file() or len(list((source / "galaxy").glob("*.py"))) < 2:
-        raise ValueError("incomplete Galaxy package")
     return files
 
 
@@ -111,7 +116,7 @@ def install(prefix, bin_dir, activate=None, source=None):
             link = staging / "link"
             link.symlink_to(Path("releases") / target.name)
             os.replace(link, current)
-            print(f"Active {target.name} (previous {previous or 'none'})")
+            print(f"Active {clean_text(target.name)} (previous {clean_text(previous or 'none')})")
 
 
 def main():
@@ -123,7 +128,6 @@ def main():
     try:
         install(args.prefix, args.bin_dir, args.activate)
     except (ValueError, OSError) as exc:
-        from galaxy.screen import clean_text
         parser.exit(1, f"Galaxy: {clean_text(exc)}\n")
 
 

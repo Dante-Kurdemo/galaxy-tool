@@ -46,8 +46,12 @@ class CollectorTests(unittest.TestCase):
                     return 502, None, None
                 if url.endswith("/api/v1/routines"):
                     return 200, None, "invalid json"
+                if url.endswith("/api/v1/skills"):
+                    return 404, None, None
+                if url.endswith("/api/v1/consensus"):
+                    return 0, None, "transport"
                 if url.endswith("/api/v1/lab-data"):
-                    return 200, {"ts": time.time(), "guests": []}, None
+                    return 403, None, None
                 return 200, {"model_rows": [], "levels": []}, None
 
         fake = FakeClient()
@@ -67,6 +71,9 @@ class CollectorTests(unittest.TestCase):
         self.assertIsNotNone(data.get("panel_since"))
         self.assertIn("tasks HTTP 502", data["panel"]["errors"])
         self.assertIn("schedule malformed JSON", data["panel"]["errors"])
+        self.assertIn("skills HTTP 404", data["panel"]["errors"])
+        self.assertIn("consensus transport error", data["panel"]["errors"])
+        self.assertIn("lab-data HTTP 403", data["panel"]["errors"])
         self.assertGreaterEqual(data["panel"]["server_errors"], 1)
         self.assertGreaterEqual(data["panel"]["json_errors"], 1)
         auth_calls = [headers for url, headers, _ in calls if url.endswith("/api/v1/health")]
@@ -116,7 +123,7 @@ class CollectorTests(unittest.TestCase):
         self.assertIn("PVE base", text)
         self.assertIn("Inventory read error", text)
 
-    def test_empty_panel_inventory_does_not_replace_nonempty_cache(self):
+    def test_empty_panel_inventory_does_not_replace_cache_or_mask_errors(self):
         now = time.time()
         monitor = Monitor(replace(CFG, allow_panel_inventory=True))
         monitor.publish(pve_status="OK", pve_time=now - 5, resources=(Entity("lxc:102", "db", "CT", 102, "running"),))
@@ -124,6 +131,65 @@ class CollectorTests(unittest.TestCase):
         state = monitor.snapshot()
         self.assertEqual(state["inventory_source"], "cache")
         self.assertEqual(len(state["resources"]), 1)
+        broken = Monitor(replace(CFG, allow_panel_inventory=True))
+        broken.publish(pve_status="read error", pve_time=None, pve_since=now - 5)
+        broken.publish(lab_inventory=(now, ()))
+        state = broken.snapshot()
+        self.assertEqual(state["inventory_source"], "cache")
+        self.assertEqual(state["pve_status"], "read error")
+        self.assertEqual(state["resources"], ())
+        text = render(Dashboard(broken.cfg), state)
+        self.assertNotIn("PVE 0/0", text)
+
+    def test_probe_timeout_keeps_one_worker_and_recovers(self):
+        endpoints = (Endpoint("good", "http://127.0.0.1/good", None, False),
+                     Endpoint("bad", "http://127.0.0.1/bad", None, False))
+        cfg = replace(CFG, endpoints=endpoints)
+        monitor = Monitor(cfg)
+        lock = threading.Lock()
+        calls = {"bad": 0}
+        active = {"good": 0, "bad": 0}
+        peak = {"good": 0, "bad": 0}
+        def fake_observe(client, ep):
+            with lock:
+                active[ep.name] += 1
+                peak[ep.name] = max(peak[ep.name], active[ep.name])
+            try:
+                if ep.name == "bad":
+                    with lock:
+                        calls["bad"] += 1
+                        number = calls["bad"]
+                    if number == 1:
+                        time.sleep(0.45)
+                    return Service(ep.name, ep.vmid, "online", rtt=2.0, at=time.monotonic())
+                time.sleep(0.02)
+                return Service(ep.name, ep.vmid, "online", rtt=2.0, at=time.monotonic())
+            finally:
+                with lock:
+                    active[ep.name] -= 1
+        with patch("galaxy.collect.observe", fake_observe), \
+                patch("galaxy.collect.PROBE_TIMEOUT", 0.12), \
+                patch("galaxy.collect.probe_backoff", lambda misses: 0.05):
+            worker = threading.Thread(target=monitor.services_loop, daemon=True)
+            worker.start()
+            deadline = time.monotonic() + 2
+            saw_timeout = recovered = False
+            while time.monotonic() < deadline:
+                services = monitor.snapshot()["services"]
+                if services["bad"].status == "timeout":
+                    saw_timeout = True
+                if saw_timeout and services["bad"].status == "online":
+                    recovered = True
+                    break
+                time.sleep(0.01)
+            monitor.close()
+            worker.join(timeout=2)
+            for thread in threading.enumerate():
+                if thread.name == "probe":
+                    thread.join(timeout=1)
+        self.assertTrue(saw_timeout)
+        self.assertTrue(recovered)
+        self.assertEqual(peak, {"good": 1, "bad": 1})
 
     def test_stale_probe_success_expires_and_recovers(self):
         cfg = replace(CFG, mode="off", endpoints=(Endpoint("health", "http://127.0.0.1/health", None, False),))

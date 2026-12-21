@@ -32,6 +32,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except OSError:
                 pass
             return
+        if self.path == "/trickle":
+            try:
+                self.send_response(200)
+                self.send_header("Content-Length", "80")
+                self.end_headers()
+                for _ in range(40):
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                    time.sleep(0.04)
+            except OSError:
+                pass
+            return
         if self.path.startswith("/redirect-"):
             code = int(self.path.rsplit("-", 1)[1])
             self.send_response(code)
@@ -112,6 +124,9 @@ class TransportTests(unittest.TestCase):
             start = time.monotonic()
             self.assertEqual(client.get(server.base + "/slow", timeout=0.1), (0, None))
             self.assertLess(time.monotonic() - start, 1.0)
+            start = time.monotonic()
+            self.assertEqual(client.get(server.base + "/trickle", timeout=0.2), (0, None))
+            self.assertLess(time.monotonic() - start, 0.8)
             for code in (401, 403, 500, 503):
                 self.assertEqual(client.get(server.base + f"/{code}", timeout=1), (code, None))
             self.assertEqual(client.fetch(server.base + "/badjson", timeout=1), (200, None, "invalid json"))
@@ -210,6 +225,43 @@ vmid = 101
             self.assertEqual(cfg.endpoints[0].vmid, 101)
             self.assertTrue(cfg.endpoints[0].http_only)
             self.assertEqual(cfg.token_env, "GALAXY_PVE_TOKEN")
+
+    def test_probe_trailing_slash_is_preserved_and_base_urls_are_normalized(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.write(tmp, '''
+[panel]
+base_url = "http://localhost:8090/"
+[[service]]
+name = "api"
+url = "http://127.0.0.1:8000/health/"
+''')
+            cfg = load_config(path, mode="off")
+            self.assertEqual(cfg.endpoints[0].url, "http://127.0.0.1:8000/health/")
+            self.assertEqual(cfg.panel_base, "http://localhost:8090")
+            api = self.write(tmp, '[proxmox]\nmode = "api"\nurl = "https://pve.example:8006/"\n', "api.toml")
+            self.assertEqual(load_config(api).pve_url, "https://pve.example:8006")
+
+    def test_config_size_boundary_fifo_and_env_name_conflict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exact = Path(tmp) / "exact.toml"
+            exact.write_bytes(b"#" * 1_000_000)
+            self.assertEqual(load_config(exact, mode="off").mode, "off")
+            too_big = Path(tmp) / "big.toml"
+            too_big.write_bytes(b"#" * 1_000_001)
+            with self.assertRaises(ValueError):
+                load_config(too_big, mode="off")
+            fifo = Path(tmp) / "fifo.toml"
+            os.mkfifo(fifo)
+            with self.assertRaises(ValueError):
+                load_config(fifo, mode="off")
+            conflict = self.write(tmp, '''
+[proxmox]
+token_env = "GALAXY_SAME_SECRET"
+[panel]
+session_env = "GALAXY_SAME_SECRET"
+''', "conflict.toml")
+            with self.assertRaises(ValueError):
+                load_config(conflict, mode="off")
 
 
 if __name__ == "__main__":

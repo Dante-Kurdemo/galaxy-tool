@@ -9,7 +9,7 @@ Type=oneshot
 WorkingDirectory=/opt/galaxy-inventory/current
 # If the display runs as a different account inside the container, pass the
 # display group explicitly so the receiver writes 0750 directory / 0640 file.
-# ExecStart=/usr/bin/python3 -B -m galaxy.bridge --sink-ct %i --group GROUP --once
-ExecStart=/usr/bin/python3 -B -m galaxy.bridge --sink-ct %i --once
+# ExecStart=/usr/bin/python3 -B -P -m galaxy.bridge --sink-ct %i --group GROUP --once
+ExecStart=/usr/bin/python3 -B -P -m galaxy.bridge --sink-ct %i --once
 UMask=0077
 TimeoutStartSec=25

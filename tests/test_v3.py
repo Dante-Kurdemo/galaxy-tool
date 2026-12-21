@@ -1,4 +1,5 @@
 import os
+import stat
 from dataclasses import replace
 from pathlib import Path
 import tempfile
@@ -150,17 +151,33 @@ class InstallTests(unittest.TestCase):
             first=Path(os.readlink(prefix/"current")).name
             entry=binaries/"galaxy-tool"
             self.assertEqual(os.path.normpath(os.readlink(entry)),str(prefix/"current"/"galaxy-tool"))
-            self.assertEqual(subprocess.check_output([str(entry),"--version"],text=True).strip(),"3.1.0")
-            (source/"README.md").write_text("# changed\n",encoding="utf-8")
+            self.assertEqual(subprocess.check_output([str(entry),"--version"],text=True).strip(),"3.1.1")
+            self.assertEqual(stat.S_IMODE((prefix/"releases"/first/"galaxy-tool").stat().st_mode),0o755)
+            self.assertEqual(stat.S_IMODE((prefix/"releases"/first/"galaxy/app.py").stat().st_mode),0o644)
+            app=source/"galaxy/app.py"
+            app.write_text(app.read_text(encoding="utf-8").replace('VERSION="3.1.1"','VERSION="3.1.9"'),encoding="utf-8")
             install(prefix,binaries,source=source)
             second=Path(os.readlink(prefix/"current")).name
             self.assertNotEqual(second,first)
+            self.assertEqual(subprocess.check_output([str(entry),"--version"],text=True).strip(),"3.1.9")
             install(prefix,binaries,activate=first,source=source)
             self.assertEqual(Path(os.readlink(prefix/"current")).name,first)
-            self.assertEqual(subprocess.check_output([str(entry),"--version"],text=True).strip(),"3.1.0")
+            self.assertEqual(subprocess.check_output([str(entry),"--version"],text=True).strip(),"3.1.1")
+            legacy=prefix/"releases"/"prior"
+            legacy.mkdir()
+            (legacy/"galaxy-tool").write_text("#!/bin/sh\n",encoding="utf-8")
+            (legacy/"galaxy-tool").chmod(0o755)
+            with self.assertRaises(ValueError):
+                install(prefix,binaries,activate="prior",source=source)
+            self.assertEqual(Path(os.readlink(prefix/"current")).name,first)
             with self.assertRaises(ValueError):
                 install(prefix,binaries,activate="missing",source=source)
             entry.unlink()
             entry.symlink_to(prefix/"releases"/second/"galaxy-tool")
             with self.assertRaises(ValueError):
                 install(prefix,binaries,source=source)
+            incomplete=Path(tmp)/"incomplete"
+            shutil.copytree(source,incomplete,ignore=shutil.ignore_patterns("__pycache__","*.pyc",".git"))
+            (incomplete/"galaxy/app.py").unlink()
+            with self.assertRaises(ValueError):
+                install(Path(tmp)/"other",Path(tmp)/"otherbin",source=incomplete)

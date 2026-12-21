@@ -16,6 +16,11 @@ from .proxmox import Inventory, entities, sanitize
 
 COOKIE_VALUE = re.compile(r"[A-Za-z0-9._~+/=-]{1,512}")
 LOOP_LIMITS = {"local": 5.0, "pve": 30.0, "services": 10.0, "panel": 25.0}
+PROBE_TIMEOUT = 5.0
+
+
+def probe_backoff(misses):
+    return min(30.0, 2.0 ** (1 + misses))
 
 
 def valid_cookie_token(value):
@@ -138,7 +143,7 @@ class Monitor:
         if self.cfg.allow_panel_inventory and self.cfg.mode == "cache" and alternative:
             stamp, resources = alternative
             if (stamp > (data["pve_time"] or 0) and time.time() - stamp <= 45
-                    and (resources or not data["resources"])):
+                    and resources):
                 data["inventory_base"] = {
                     "status": data.get("pve_status"), "time": data.get("pve_time"),
                     "since": data.get("pve_since"),
@@ -209,7 +214,7 @@ class Monitor:
         due = {e: 0.0 for e in endpoints}
         misses = {e: 0 for e in endpoints}
         entries = self.data["services"].copy()
-        pending = {}
+        workers = {}
         results = queue.Queue()
         generation = 0
 
@@ -228,14 +233,14 @@ class Monitor:
             entries[ep.name] = probe_sample(entries[ep.name], row, time.time())
             misses[ep] = 0 if good else min(misses[ep] + 1, 4)
             # Back off a dead service independently of the rest.
-            due[ep] = time.monotonic() + min(30, 2 ** (1 + misses[ep]))
+            due[ep] = time.monotonic() + probe_backoff(misses[ep])
 
         while not self.stop.is_set():
             now = time.monotonic()
             for ep in endpoints:
-                if ep not in pending and due[ep] <= now:
+                if ep not in workers and due[ep] <= now:
                     generation += 1
-                    pending[ep] = (generation, now)
+                    workers[ep] = {"token": generation, "started": now, "timed_out": False}
                     threading.Thread(target=worker, args=(ep, generation), name="probe", daemon=True).start()
             changed = False
             while True:
@@ -243,21 +248,25 @@ class Monitor:
                     token, ep, row = results.get_nowait()
                 except queue.Empty:
                     break
-                if ep not in pending or pending[ep][0] != token:
+                info = workers.get(ep)
+                if info is None or info["token"] != token:
                     continue
-                pending.pop(ep, None)
+                workers.pop(ep, None)
+                if info["timed_out"]:
+                    # Reject a late result; the slot stays occupied until the worker actually ends.
+                    continue
                 record(ep, row)
                 changed = True
             current_time = time.monotonic()
-            timed_out = [ep for ep, (token, started) in pending.items() if current_time - started > 5.0]
-            for ep in timed_out:
-                pending.pop(ep, None)
-                record(ep, Service(ep.name, ep.vmid, "timeout", at=time.monotonic()))
-                changed = True
+            for ep, info in workers.items():
+                if not info["timed_out"] and current_time - info["started"] > PROBE_TIMEOUT:
+                    info["timed_out"] = True
+                    record(ep, Service(ep.name, ep.vmid, "timeout", at=time.monotonic()))
+                    changed = True
             if changed:
                 self.publish(services=entries.copy())
             self.heartbeat("services")
-            # Bound startup of newly due probes; a slow worker never blocks another probe.
+            # At most one live worker per service; a slow socket cannot accumulate threads.
             self.stop.wait(0.05)
 
     def panel_loop(self):
@@ -276,29 +285,38 @@ class Monitor:
                 now = time.monotonic()
                 errors = []
                 public_code, public, public_err = client.fetch(base + self.cfg.public_health_path, limit=8192)
-                if public_code >= 500:
-                    errors.append(f"health HTTP {public_code}")
+                if public_code != 200:
+                    errors.append(f"health HTTP {public_code}" if public_code else "health transport error")
                 elif public_err == "invalid json":
                     errors.append("health malformed JSON")
+                elif public_err:
+                    errors.append("health read error")
                 data["adapter"] = public_code == 200 and isinstance(public, dict) and public.get("ok") is True
                 data["sessions"] = number(public.get("sessions")) if isinstance(public, dict) else None
                 if now >= next_release:
                     release_errors = []
                     code, ver, err = client.fetch("http://127.0.0.1:8080/VERSION", kind="text", limit=96)
-                    if code >= 500:
-                        release_errors.append(f"release HTTP {code}")
+                    release = ver.strip() if isinstance(ver, str) else ""
+                    valid_release = bool(re.fullmatch(r"v?\d{1,3}(?:\.\d{1,3}){1,4}", release))
+                    if code != 200:
+                        release_errors.append(f"release HTTP {code}" if code else "release transport error")
                     elif err:
-                        release_errors.append("release read error")
-                    data["release"] = ver.strip() if isinstance(ver, str) and re.fullmatch(r"v?\d{1,3}(?:\.\d{1,3}){1,4}", ver.strip()) else None
+                        release_errors.append("release malformed text" if err in ("invalid json", "invalid text") else "release read error")
+                    elif not valid_release:
+                        release_errors.append("release malformed response")
+                    data["release"] = release if valid_release else None
                     next_release = now + 60
                 errors.extend(release_errors)
                 if now >= next_auth:
                     auth_errors = []
                     code, health, health_err = client.fetch(base + "/api/v1/health", headers)
-                    if code >= 500:
-                        auth_errors.append(f"api HTTP {code}")
-                    elif health_err == "invalid json":
-                        auth_errors.append("api malformed JSON")
+                    if code != 200:
+                        if code not in (401, 403):
+                            auth_errors.append(f"api HTTP {code}" if code else "api transport error")
+                    elif health_err:
+                        auth_errors.append("api malformed JSON" if health_err == "invalid json" else "api read error")
+                    elif not isinstance(health, dict):
+                        auth_errors.append("api unexpected JSON")
                     data["api"] = code
                     denied = set()
                     routes = (("tasks", "tasks", "tasks"), ("schedule", "routines", "routines"),
@@ -310,10 +328,12 @@ class Monitor:
                             route_code, result, route_err = client.fetch(base + "/api/v1/" + route, headers)
                             if route_code in (401, 403):
                                 denied.add(route_code)
-                            elif route_code >= 500:
-                                auth_errors.append(f"{name} HTTP {route_code}")
-                            elif route_err == "invalid json":
-                                auth_errors.append(f"{name} malformed JSON")
+                            elif route_code != 200:
+                                auth_errors.append(f"{name} HTTP {route_code}" if route_code else f"{name} transport error")
+                            elif route_err:
+                                auth_errors.append(f"{name} malformed JSON" if route_err == "invalid json" else f"{name} read error")
+                            elif not isinstance(result, (dict, list)):
+                                auth_errors.append(f"{name} unexpected JSON")
                         data[name] = count_list(result, field)
                     with self.lock:
                         selected = self.selected
@@ -325,20 +345,24 @@ class Monitor:
                         )
                         if topics_code in (401, 403):
                             denied.add(topics_code)
-                        elif topics_code >= 500:
-                            auth_errors.append(f"threads HTTP {topics_code}")
-                        elif topics_err == "invalid json":
-                            auth_errors.append("threads malformed JSON")
+                        elif topics_code != 200:
+                            auth_errors.append(f"threads HTTP {topics_code}" if topics_code else "threads transport error")
+                        elif topics_err:
+                            auth_errors.append("threads malformed JSON" if topics_err == "invalid json" else "threads read error")
+                        elif not isinstance(topics, (dict, list)):
+                            auth_errors.append("threads unexpected JSON")
                     data["counts_auth"] = code if code in (401, 403) else min(denied, default=None)
                     data.update(topics=count_list(topics, "threads"), topics_for=selected)
                     inventory = None
                     if code == 200 and self.cfg.mode == "cache" and self.cfg.allow_panel_inventory:
                         lab_code, lab, lab_err = client.fetch(base + "/api/v1/lab-data", headers)
-                        if lab_code >= 500:
-                            auth_errors.append(f"lab-data HTTP {lab_code}")
-                        elif lab_err == "invalid json":
+                        if lab_code != 200:
+                            auth_errors.append(f"lab-data HTTP {lab_code}" if lab_code else "lab-data transport error")
+                        elif lab_err:
+                            auth_errors.append("lab-data malformed JSON" if lab_err == "invalid json" else "lab-data read error")
+                        elif not isinstance(lab, dict) or not isinstance(lab.get("guests"), list):
                             auth_errors.append("lab-data malformed JSON")
-                        if isinstance(lab, dict) and isinstance(lab.get("guests"), list):
+                        else:
                             stamp = number(lab.get("ts"))
                             if stamp and -10 <= time.time() - stamp <= 45:
                                 try:

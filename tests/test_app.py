@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -37,7 +38,7 @@ class AppTests(unittest.TestCase):
             [sys.executable, "-B", str(ROOT / "galaxy-tool"), "--version"],
             cwd=ROOT, capture_output=True, text=True, timeout=10,
         )
-        self.assertEqual(version.stdout.strip(), "3.1.0")
+        self.assertEqual(version.stdout.strip(), "3.1.1")
 
     def test_linux_flag_disables_network_sources_and_session_override(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -85,21 +86,54 @@ enabled = true
             launch.assert_not_called()
             self.assertEqual(len(calls), 1)
 
-    def test_launch_tmux_scrubs_credentials_from_child(self):
+    def test_launch_tmux_passes_allowlisted_environment_and_clean_arguments(self):
         cfg = Config("Lab", "api", "https://pve.example:8006", "", "", "", (), True, "galaxy",
                      token_env="GALAXY_CUSTOM_TOKEN")
+        args = SimpleNamespace(linux=False, config=None, pve_ssh=None, session=None)
         captured = {}
-        def fake_exec(file, args, env):
-            captured["args"] = args
+        def fake_exec(file, argv, env):
+            captured["args"] = argv
             captured["env"] = env
         with patch.object(sys, "argv", [str(ROOT / "galaxy-tool")]), \
-                patch.dict(os.environ, {"GALAXY_CUSTOM_TOKEN": "secret-one", "GALAXY_PANEL_SESSION": "secret-two"}, clear=False), \
+                patch.dict(os.environ, {"GALAXY_CUSTOM_TOKEN": "secret-one", "GALAXY_PANEL_SESSION": "secret-two",
+                                        "MY_OTHER_SECRET": "unrelated-secret"}, clear=False), \
                 patch.object(app.os, "execvpe", side_effect=fake_exec):
-            app.launch_tmux(cfg)
+            app.launch_tmux(cfg, args)
         self.assertNotIn("GALAXY_CUSTOM_TOKEN", captured["env"])
         self.assertNotIn("GALAXY_PANEL_SESSION", captured["env"])
+        self.assertNotIn("MY_OTHER_SECRET", captured["env"])
         self.assertIn("--direct", captured["args"])
         self.assertNotIn("secret-one", repr(captured))
+        self.assertNotIn("unrelated-secret", repr(captured))
+
+    def test_tmux_child_arguments_are_valid_and_preserve_profile_options(self):
+        captured = {}
+        def fake_exec(file, argv, env):
+            captured["args"] = argv
+            captured["env"] = env
+        with patch.object(sys, "argv", [str(ROOT / "galaxy-tool"), "--linux", "--tmux"]), \
+                patch.dict(os.environ, {}, clear=True), \
+                patch.object(app.shutil, "which", return_value="/usr/bin/tmux"), \
+                patch.object(app.os, "execvpe", side_effect=fake_exec):
+            app.main()
+        argv = captured["args"]
+        launcher_at = next(i for i, value in enumerate(argv) if str(value).endswith("galaxy-tool"))
+        child_args = list(argv[launcher_at:])
+        self.assertEqual(child_args.count("--direct"), 1)
+        self.assertNotIn("--tmux", child_args)
+        self.assertIn("--linux", child_args)
+        calls = []
+        with patch.object(sys, "argv", child_args), \
+                patch.object(app, "run", side_effect=lambda cfg: calls.append(cfg) or 0):
+            self.assertEqual(app.main(), 0)
+        self.assertEqual((calls[0].mode, calls[0].session), ("off", "galaxy"))
+        parsed = SimpleNamespace(linux=False, config="relative.toml", pve_ssh="lab", session="custom")
+        command = app.direct_command(parsed)
+        self.assertIn("--direct", command)
+        self.assertIn("--config=" + str(Path("relative.toml").absolute()), command)
+        self.assertIn("--pve-ssh=lab", command)
+        self.assertIn("--session=custom", command)
+        self.assertNotIn("--tmux", command)
 
     def test_search_accepts_only_ascii_query_characters(self):
         from galaxy.app import dispatch

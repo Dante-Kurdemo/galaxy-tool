@@ -40,9 +40,12 @@ placeholders before sending anything.
   shared host, use an authenticated loopback transport or restrict access to the
   loopback port. Only `GALAXY_*` environment names are accepted for panel and
   token secrets.
-- When a Proxmox token or panel session is present in the environment, tmux
-  startup and attach are refused; use `--direct`. Helper processes receive a
-  minimal environment without credentials.
+- When a Proxmox token or panel session is present in the environment, an
+  explicit `--tmux` request is refused and automatic panel startup skips tmux
+  to run directly; use `--direct`. Tmux children and helper processes receive
+  an allowlisted environment with terminal, profile and SSH-agent settings
+  rather than arbitrary secrets. Token and panel session environment names
+  must be distinct.
 - The optional bridge sends only a bounded, sanitized, numeric guest inventory.
   Its receiver limits input, rejects symlinks and non-regular files, checks the
   runtime directory owner and writes atomically. The default model uses one
@@ -50,7 +53,8 @@ placeholders before sending anything.
   For different accounts, set `--group GROUP` explicitly so the directory is
   `0750` and the file is `0640`. Restrict SSH receiver access to the required
   command and keep `/opt/galaxy-tool/current` and `/opt/galaxy-inventory/current`
-  owned by trusted administrators.
+  owned by trusted administrators. Python receivers run with `-B -P` to avoid
+  bytecode writes and current-directory imports.
 - Terminal output passes through a final filter for C0/C1 control characters,
   DEL and bidirectional overrides. Inventory identifiers also use an allowlist,
   which is heuristic and does not guarantee removal of secrets. Never place

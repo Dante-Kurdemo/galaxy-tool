@@ -21,9 +21,17 @@ from .config import load_config
 from .dashboard import Dashboard
 from .screen import Terminal
 
-VERSION="3.1.0"
+VERSION="3.1.1"
 MOUSE=re.compile(rb"\x1b\[<(\d{1,4});(\d{1,5});(\d{1,5})([Mm])")
 ARROWS={b"A":"up",b"B":"down",b"C":"right",b"D":"left"}
+TMUX_ENV_KEYS=("DISPLAY","WAYLAND_DISPLAY","XAUTHORITY","XDG_RUNTIME_DIR","TMPDIR","SHELL",
+               "COLORTERM","COLORFGBG","NO_COLOR","DBUS_SESSION_BUS_ADDRESS","XDG_SESSION_TYPE",
+               "XDG_CURRENT_DESKTOP","TMUX","TMUX_PANE","TMUX_TMPDIR")
+
+
+def tmux_environment():
+    extra={key:os.environ[key] for key in TMUX_ENV_KEYS if key in os.environ}
+    return safe_env(extra)
 
 
 class Keys:
@@ -129,7 +137,7 @@ def run(cfg):
         return 2
     if os.getenv("TMUX"):
         where=["-t",os.environ["TMUX_PANE"]] if os.getenv("TMUX_PANE") else []
-        tmux_env=safe_env({"TMUX":os.environ.get("TMUX",""),"TMUX_PANE":os.environ.get("TMUX_PANE","")})
+        tmux_env=tmux_environment()
         sid=subprocess.run(["tmux","display-message",*where,"-p","#S"],capture_output=True,text=True,env=tmux_env).stdout.strip()
         features=subprocess.run(["tmux","display-message",*where,"-p","#{client_termfeatures}"],capture_output=True,text=True,env=tmux_env).stdout
         if "RGB" in features:os.environ["COLORTERM"]="truecolor"
@@ -194,25 +202,35 @@ def run(cfg):
         restore_terminal()
     return 0
 
-def launch_tmux(cfg):
+def direct_command(args):
+    cmd=[str(Path(sys.argv[0]).resolve()),"--direct"]
+    if getattr(args,"linux",False):
+        cmd.append("--linux")
+    for option,value in (("--config",getattr(args,"config",None)),
+                         ("--pve-ssh",getattr(args,"pve_ssh",None)),
+                         ("--session",getattr(args,"session",None))):
+        if value is not None:
+            if option=="--config":
+                value=str(Path(value).expanduser().absolute())
+            cmd.append(f"{option}={value}")
+    return cmd
+
+
+def launch_tmux(cfg,args):
     target="="+cfg.session
-    cmd=[str(Path(sys.argv[0]).resolve()),*sys.argv[1:],"--direct"]
-    env=os.environ.copy()
-    for name in ("GALAXY_PVE_TOKEN",cfg.token_env,cfg.session_env,"GALAXY_PANEL_SESSION"):
-        env.pop(name,None)
+    cmd=direct_command(args)
+    env=tmux_environment()
     if os.environ.get("TMUX"):
         where=["-t",os.environ["TMUX_PANE"]] if os.getenv("TMUX_PANE") else []
-        tmux_env=safe_env({"TMUX":os.environ.get("TMUX",""),"TMUX_PANE":os.environ.get("TMUX_PANE","")})
-        current=subprocess.run(["tmux","display-message",*where,"-p","#S"],capture_output=True,text=True,env=tmux_env).stdout.strip()
+        current=subprocess.run(["tmux","display-message",*where,"-p","#S"],capture_output=True,text=True,env=env).stdout.strip()
         if current==cfg.session:return run(cfg)
-        if subprocess.run(["tmux","has-session","-t",target],stderr=subprocess.DEVNULL,env=safe_env()).returncode:
+        if subprocess.run(["tmux","has-session","-t",target],stderr=subprocess.DEVNULL,env=env).returncode:
             subprocess.run(["tmux","new-session","-d","-s",cfg.session,*cmd],check=True,env=env)
-        os.execvpe("tmux",["tmux","switch-client","-t",target],safe_env())
+        os.execvpe("tmux",["tmux","switch-client","-t",target],env)
     os.execvpe("tmux",["tmux","new-session","-A","-s",cfg.session,*cmd],env)
 
-
 def main():
-    parser=argparse.ArgumentParser(description="Galaxy Tool: Space/City terminal monitor for Linux and Proxmox.")
+    parser=argparse.ArgumentParser(description="Galaxy Tool: simple terminal monitor for Linux and Proxmox")
     parser.add_argument("--version",action="version",version=VERSION)
     parser.add_argument("--config",metavar="TOML",help="site configuration")
     parser.add_argument("--linux",action="store_true",help="standalone Linux, no network sources")
@@ -241,7 +259,7 @@ def main():
                 print("Galaxy: tmux is disabled while credentials are in the environment; use --direct.",file=sys.stderr)
                 return 2
         else:
-            return launch_tmux(cfg)
+            return launch_tmux(cfg,args)
     return run(cfg)
 
 

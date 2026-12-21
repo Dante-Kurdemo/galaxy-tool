@@ -163,9 +163,9 @@ def main():
     # Only the receiving tool's own volatile cache is written.
     if args.sink_ct is not None:
         command = ("pct", "exec", str(args.sink_ct), "--", "env", "PYTHONPATH=/opt/galaxy-tool/current",
-                   "python3", "-B", "-m", "galaxy.bridge", "--receive", *receive_args)
+                   "python3", "-B", "-P", "-m", "galaxy.bridge", "--receive", *receive_args)
     else:
-        remote = "cd /opt/galaxy-tool/current && exec python3 -B -m galaxy.bridge --receive"
+        remote = "cd /opt/galaxy-tool/current && exec python3 -B -P -m galaxy.bridge --receive"
         if receive_args:
             remote += " " + " ".join(shlex.quote(part) for part in receive_args)
         command = (*SSH, args.sink, remote)

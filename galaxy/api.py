@@ -2,6 +2,7 @@
 import http.client
 import json
 import ssl
+import time
 from urllib.error import HTTPError
 from urllib.request import build_opener, ProxyHandler, HTTPSHandler, HTTPRedirectHandler, Request
 
@@ -16,14 +17,25 @@ class Client:
         self.opener=build_opener(ProxyHandler({}),NoRedirect(),HTTPSHandler(context=ssl.create_default_context(cafile=ca or None)))
 
     def fetch(self,url,headers=None,timeout=1.5,kind="json",limit=2_000_000):
-        """Return (status, body, error). error is None, 'invalid json' or 'transport'."""
+        """Return (status, body, error). error is None, 'invalid json', 'invalid text', 'too large' or 'transport'."""
+        deadline=time.monotonic()+timeout
         try:
             req=Request(url,headers=headers or {},method="GET")
             with self.opener.open(req,timeout=timeout) as response:
                 status=response.status
                 if kind=="status": return status,None,None
-                body=response.read(limit+1)
-                if len(body)>limit: return status,None,"too large"
+                reader=getattr(response,"read1",None)
+                chunks=[]
+                total=0
+                while True:
+                    if time.monotonic()>=deadline: return 0,None,"transport"
+                    remaining=min(65536,limit+1-total)
+                    chunk=reader(remaining) if reader is not None else response.read(remaining)
+                    if not chunk: break
+                    total+=len(chunk)
+                    if total>limit: return status,None,"too large"
+                    chunks.append(chunk)
+                body=b"".join(chunks)
                 if kind=="text":
                     try: return status,body.decode("utf-8"),None
                     except UnicodeDecodeError: return status,None,"invalid text"

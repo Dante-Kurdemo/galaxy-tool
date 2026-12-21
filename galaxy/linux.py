@@ -104,11 +104,28 @@ def parse_cgroup_path(text):
     return "/"
 
 
+def cgroup_parts(value):
+    parts = [p for p in str(value or "/").split("/") if p not in ("", ".")]
+    if any(p == ".." for p in parts):
+        return None
+    return parts
+
+
+def cgroup_relative(root, path):
+    root_parts = cgroup_parts(root)
+    path_parts = cgroup_parts(path)
+    if root_parts is None or path_parts is None:
+        return None
+    if path_parts[:len(root_parts)] != root_parts:
+        return None
+    return "/".join(path_parts[len(root_parts):])
+
+
 def cgroup_dirs(mount, relative):
     if mount is None or relative is None:
         return []
-    parts = [p for p in str(relative).split("/") if p not in ("", ".")]
-    if any(p == ".." for p in parts):
+    parts = cgroup_parts(relative)
+    if parts is None:
         return []
     result = [Path(mount)]
     current = Path(mount)
@@ -143,6 +160,13 @@ def parse_memory_limit(text):
     return value if value is not None and value > 0 else None
 
 
+def parse_swap_limit(text):
+    if not text or text == "max":
+        return None
+    value = integer(text)
+    return value if value is not None and value >= 0 else None
+
+
 def disk_counters(cgroup=None):
     fsdev = os.stat("/").st_dev
     root = f"{os.major(fsdev)}:{os.minor(fsdev)}"
@@ -164,9 +188,9 @@ def disk_counters(cgroup=None):
     return None, None
 
 
-def pressure(resource, container, mount=None):
-    base = mount if mount is not None else CG
-    paths = (Path(base)/f"{resource}.pressure",) if container else (Path("/proc/pressure")/resource,)
+def pressure(resource, container, cgroup_dir=None):
+    base = Path(cgroup_dir) if cgroup_dir is not None else CG
+    paths = (base/f"{resource}.pressure",) if container else (Path("/proc/pressure")/resource,)
     for path in paths:
         for line in read(path).splitlines():
             if line.startswith("some "):
@@ -192,7 +216,8 @@ class Local:
         mountinfo = read("/proc/self/mountinfo")
         self.lxcfs = "lxcfs" in mountinfo
         self.mount, self.cgroup_root = parse_cgroup_mount(mountinfo)
-        self.cgroup_rel = parse_cgroup_path(read("/proc/self/cgroup")) if self.mount else None
+        raw_cgroup = parse_cgroup_path(read("/proc/self/cgroup")) if self.mount else None
+        self.cgroup_rel = cgroup_relative(self.cgroup_root, raw_cgroup) if raw_cgroup is not None else None
         markers = Path("/.dockerenv").exists() or Path("/run/systemd/container").exists() or self.lxcfs
         namespace_root = bool(self.mount and self.cgroup_root not in ("", "/"))
         self.container = markers or namespace_root
@@ -202,11 +227,13 @@ class Local:
         self.host = label(os.uname().nodename, "linux")
         self._route_age = 0.0
 
-    def _cgroup_read(self, name):
+    def _cgroup_dir(self):
         directories = cgroup_dirs(self.mount, self.cgroup_rel)
-        if not directories:
-            return ""
-        return read(directories[-1] / name)
+        return directories[-1] if directories else None
+
+    def _cgroup_read(self, name):
+        directory = self._cgroup_dir()
+        return read(directory / name) if directory is not None else ""
 
     def processes_sample(self, now, mem_total):
         before = self.proc_prev
@@ -268,7 +295,7 @@ class Local:
             self.device = net_device()
             self._route_age = now
         rx, tx = net_counters(self.device)
-        rd, wr = disk_counters(self.mount)
+        rd, wr = disk_counters(self._cgroup_dir() if self.container else None)
 
         container_cpu_available = False
         cpu_scope = "unavailable"
@@ -314,7 +341,7 @@ class Local:
                 limit = effective_limit(self.mount, self.cgroup_rel, "memory.max", parse_memory_limit)
                 if current is not None and limit is not None:
                     used, total_mem, mem_scope = current, limit, "cgroup"
-                swap_limit = effective_limit(self.mount, self.cgroup_rel, "memory.swap.max", parse_memory_limit)
+                swap_limit = effective_limit(self.mount, self.cgroup_rel, "memory.swap.max", parse_swap_limit)
                 swap_now = integer(self._cgroup_read("memory.swap.current"))
                 if swap_limit is not None and swap_now is not None:
                     swap_total = swap_limit // 1024
@@ -369,9 +396,9 @@ class Local:
                       load=load_values,up=up,
                       runnable=raw.get("procs_running"),blocked=raw.get("procs_blocked"),
                       tasks=integer(tasks[1]) if len(tasks)>1 else None,
-                      psi_cpu=pressure("cpu",self.container,self.mount),
-                      psi_mem=pressure("memory",self.container,self.mount),
-                      psi_io=pressure("io",self.container,self.mount),
+                      psi_cpu=pressure("cpu",self.container,self._cgroup_dir()),
+                      psi_mem=pressure("memory",self.container,self._cgroup_dir()),
+                      psi_io=pressure("io",self.container,self._cgroup_dir()),
                       hostname=self.host,iface=label(self.device or "") or "",container=self.container,
                       scope=self.scope,cpu_scope=cpu_scope,mem_scope=mem_scope,
                       disk_scope="device" if rd is not None or wr is not None else "unavailable",

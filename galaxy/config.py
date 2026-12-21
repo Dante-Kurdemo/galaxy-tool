@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -68,21 +69,31 @@ def endpoint_url(url, https=False, loopback_only=False):
     if not parts.hostname or parts.username is not None or parts.password is not None or parts.query or parts.fragment:
         raise ValueError("URL must be HTTP(S) without credentials or query parameters")
     _ = parts.port
-    if loopback_only:
-        if parts.hostname not in LOOPBACK:
-            raise ValueError("panel URL must use a loopback host")
-        if parts.scheme == "http" and parts.hostname not in ("127.0.0.1", "localhost", "::1"):
-            raise ValueError("invalid panel URL")
-    return url.rstrip("/")
+    if loopback_only and parts.hostname not in LOOPBACK:
+        raise ValueError("panel URL must use a loopback host")
+    return url
 
 
 def _read_config(path):
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(Path(path), flags)
     try:
-        data = Path(path).read_bytes()
-    except OSError:
-        raise
-    if len(data) > 1_000_000:
-        raise ValueError("configuration too large")
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("configuration must be a regular file")
+        chunks = []
+        total = 0
+        while total <= 1_000_000:
+            chunk = os.read(fd, min(65536, 1_000_001 - total))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > 1_000_000:
+                raise ValueError("configuration too large")
+            chunks.append(chunk)
+        data = b"".join(chunks)
+    finally:
+        os.close(fd)
     if b"\0" in data:
         raise ValueError("configuration must be text")
     try:
@@ -151,7 +162,7 @@ def load_config(path=None, mode=None, peer=None):
         configured_url = pve.get("url", "")
         override = os.environ.get("GALAXY_PVE_URL", "")
         if override:
-            if configured_url and endpoint_url(override, https=True) != endpoint_url(configured_url, https=True):
+            if configured_url and endpoint_url(override, https=True).rstrip("/") != endpoint_url(configured_url, https=True).rstrip("/"):
                 raise ValueError("GALAXY_PVE_URL conflicts with proxmox.url")
             url = override
         else:
@@ -189,6 +200,8 @@ def load_config(path=None, mode=None, peer=None):
     panel_enabled = _bool_field(panel, "enabled", False)
     allow_panel_inventory = _bool_field(panel, "allow_panel_inventory", False)
     session_env = env_name(panel.get("session_env", "GALAXY_PANEL_SESSION"), "session_env")
+    if token_env == session_env:
+        raise ValueError("token_env and session_env must be different")
     cookie_name = _identifier(panel.get("cookie_name", "session"), "cookie name")
     subject_param = _identifier(panel.get("subject_param", "service"), "subject parameter")
     subject = _identifier(panel.get("subject_field", "service"), "subject field")
@@ -228,5 +241,5 @@ def load_config(path=None, mode=None, peer=None):
     return Config(
         label(os.environ.get("GALAXY_TITLE", raw_title)), mode, url.rstrip("/"), ca, peer,
         cache, tuple(endpoints), panel_enabled, session, session_env, cookie_name,
-        subject_param, health_route, models_route, token_env, allow_panel_inventory, panel_base,
+        subject_param, health_route, models_route, token_env, allow_panel_inventory, panel_base.rstrip("/"),
     )

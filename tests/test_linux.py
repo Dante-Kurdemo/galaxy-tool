@@ -47,6 +47,11 @@ class LinuxTests(unittest.TestCase):
             self.assertEqual(linux.effective_limit(root, "parent/child", "cpu.max", linux.cpu_quota), 0.5)
         self.assertEqual(linux.cpu_quota("max 100000"), None)
         self.assertEqual(linux.parse_memory_limit("max"), None)
+        self.assertEqual(linux.parse_swap_limit("0"), 0)
+        self.assertEqual(linux.parse_swap_limit("max"), None)
+        self.assertEqual(linux.cgroup_relative("/subtree", "/subtree/app/child"), "app/child")
+        self.assertEqual(linux.cgroup_relative("/subtree", "/other"), None)
+        self.assertEqual(linux.cgroup_relative("/", "/user.slice/app"), "user.slice/app")
 
     def test_local_sample_reports_scope_and_fields(self):
         sample, processes = linux.Local().sample()
